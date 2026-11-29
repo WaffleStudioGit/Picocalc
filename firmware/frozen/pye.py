@@ -196,6 +196,7 @@ class Editor:
     place_list = []
     place_index = 0
     max_places = 20
+    soft_wrap = "n"  # flag; display still uses horiz scroll (lean)
     def __init__(self, tab_size, undo_limit, io_device):
         self.hl = Highlighter(syntax_style=syntax_style, max_tokens=300)
         self.top_line = self.cur_line = self.row = self.vcol = self.col = self.margin = 0
@@ -692,6 +693,8 @@ class Editor:
                 del self.undo[0]
             self.undo.append([lnum, span, text, key, self.col, chain])
             self.redo = []
+            # Brief undo-depth flash only (no sticky chrome).
+            self.message = "undo %d/%d" % (len(self.undo), self.undo_limit)
     def undo_redo(self, undo, redo):
         chain = True
         redo_start = len(redo)
@@ -913,12 +916,13 @@ class Editor:
         elif key == KEY_TOGGLE:
             pat = self.line_edit(
                 "Autoindent {}, Search Case {}"
-                ", Tabsize {}, Comment {}, Tabwrite {}: ".format(
+                ", Tabsize {}, Comment {}, Tabwrite {}, Wrap {}: ".format(
                     Editor.autoindent,
                     Editor.case,
                     self.tab_size,
                     Editor.comment_char,
                     self.write_tabs,
+                    Editor.soft_wrap,
                 ),
                 "",
             )
@@ -934,6 +938,9 @@ class Editor:
                     Editor.comment_char = res[3]
                 if res[4]:
                     self.write_tabs = "y" if res[4][0] == "y" else "n"
+                if len(res) > 5 and res[5]:
+                    Editor.soft_wrap = "y" if res[5][0] == "y" else "n"
+                    self.message = "wrap=" + Editor.soft_wrap
             except IndexError:
                 pass
         elif key == KEY_SCRLUP:
@@ -1247,6 +1254,10 @@ class Editor:
                     Editor.place_list.pop(0)
                 Editor.place_list.append(here)
                 Editor.place_index = len(Editor.place_list) - 1
+            self.message = "mark %d/%d" % (
+                Editor.place_index + 1,
+                len(Editor.place_list),
+            )
         elif key == KEY_NEXT_PLACE or key == KEY_PREV_PLACE:
             ni = len(Editor.place_list)
             if ni > 0:
@@ -1290,7 +1301,7 @@ class Editor:
                 self.message = "save fail"
                 return
         code = "\n".join(self.content)
-        ns = {"__name__": "__main__", "__file__": fname or "<buffer>"}
+        ns = {"__name__": "__main__", "__file__": fname or "<buffer>", "argv": [fname or "<buffer>"]}
         try:
             import gpio_hw
 
@@ -1310,6 +1321,19 @@ class Editor:
         except ImportError:
             softbreak = None
         try:
+            import care
+
+            care.apply_overrides(care.parse_care_header(code))
+        except ImportError:
+            care = None
+        t0 = None
+        try:
+            import time
+
+            t0 = time.ticks_ms() if hasattr(time, "ticks_ms") else int(time.time() * 1000)
+        except Exception:
+            pass
+        try:
             def _exec():
                 exec(compile(code, fname or "<buffer>", "exec"), ns, ns)
 
@@ -1323,7 +1347,32 @@ class Editor:
                 errjump.clear()
             except ImportError:
                 pass
-            self.message = "ran ok"
+            ms = None
+            if t0 is not None:
+                try:
+                    import time
+
+                    t1 = (
+                        time.ticks_ms()
+                        if hasattr(time, "ticks_ms")
+                        else int(time.time() * 1000)
+                    )
+                    ms = (
+                        time.ticks_diff(t1, t0)
+                        if hasattr(time, "ticks_diff")
+                        else (t1 - t0)
+                    )
+                except Exception:
+                    pass
+            try:
+                import session
+
+                session.note_run(fname, ms)
+                if fname:
+                    session.recent_add(fname)
+            except ImportError:
+                pass
+            self.message = "ran ok" if ms is None else ("ok %dms" % ms)
             self.redraw(False)
         except KeyboardInterrupt:
             self.message = "interrupted (Ctrl-C)"
@@ -1332,7 +1381,13 @@ class Editor:
             try:
                 import errjump
 
-                errjump.record(exc, default_file=fname)
+                text = errjump.record(exc, default_file=fname)
+                try:
+                    import crashlog
+
+                    crashlog.append(text)
+                except ImportError:
+                    pass
                 if errjump.LAST.get("line"):
                     self.cur_line = max(0, int(errjump.LAST["line"]) - 1)
                     self.row = Editor.height >> 1 if Editor.height else 10
@@ -1342,6 +1397,12 @@ class Editor:
             except ImportError:
                 self.message = "run error"
             self.redraw(False)
+        finally:
+            if care:
+                try:
+                    care.clear_overrides()
+                except Exception:
+                    pass
 
     def edit_loop(self):
         if not self.content:
@@ -1433,6 +1494,20 @@ class Editor:
                     for l in self.content:
                         self.content[i] = self.expandtabs(l.rstrip())
                         i += 1
+                    try:
+                        import session
+
+                        session.recent_add(fname)
+                    except ImportError:
+                        pass
+                    try:
+                        import care
+
+                        ov = care.parse_care_header("\n".join(self.content[:8]))
+                        if ov:
+                            self.message = "care hdr " + ",".join(ov.keys())
+                    except ImportError:
+                        pass
             except OSError:
                 self.message = "Error: file '" + fname + "' may not exist"
         self.hash = self.hash_buffer()
@@ -1516,8 +1591,16 @@ def pye_edit(content, tab_size=4, undo=50, io_device=None, goto_line=None):
                     slot[index].get_file(f)
             elif key == KEY_NEXT:
                 index += 1
+                slot[index % len(slot)].message = "tab %d/%d" % (
+                    (index % len(slot)) + 1,
+                    len(slot),
+                )
             elif key == KEY_PREV:
                 index -= 1
+                slot[index % len(slot)].message = "tab %d/%d" % (
+                    (index % len(slot)) + 1,
+                    len(slot),
+                )
             elif key == KEY_FORCE_QUIT:
                 #slot[0].cursor(False)#hide cursor 
                 break

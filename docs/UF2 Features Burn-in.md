@@ -37,6 +37,13 @@ Lean MicroPython UF2 for ClockworkPi PicoCalc: on-device editor, shell, GPIO hel
 | — | Find `/` + `n`/`N` (replace opt-in) | Editor Ctrl-F / Ctrl-H |
 | — | Soft-break Ctrl-C on run | `softbreak` + `check_break()` |
 | — | Battery-low earlier dim | `batt_low_*` in care JSON |
+| — | Tabs / softwrap / undo flash / bookmarks | Editor Ctrl-W + toggle |
+| — | tree fav recent cp/mv/rm snip | Shell |
+| — | run args, profiler, crash log | `run` / `status` / `crashes` |
+| — | i2cscan uartmon watch pinmap sleep diff | Shell |
+| — | Theme rotate, screensaver, care demo, `# uf2:care` | `care.py` |
+| — | tone / csvlog / uf2_test | Modules + demos |
+| — | Recipes + care validator | `docs/recipes/`, `tools/validate_care.py` |
 
 ## Quick start (device)
 

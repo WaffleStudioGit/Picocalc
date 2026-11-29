@@ -10,5 +10,8 @@
   "batt_low_mv": 3500,
   "batt_low_dim_ms": 10000,
   "batt_low_off_ms": 25000,
+  "theme_ms": 600000,
+  "saver_ms": 3000,
+  "shift_invert": true,
   "enabled": true
 }

@@ -137,6 +137,27 @@ class CareTests(unittest.TestCase):
             self.assertEqual(self.care._BATT_LOW_DIM_MS, 5000)
             self.assertEqual(self.care._BATT_LOW_OFF_MS, 15000)
 
+    def test_parse_care_header_and_overrides(self):
+        ov = self.care.parse_care_header("# uf2:care dim_ms=120000 off_ms=180000\nprint(1)\n")
+        self.assertEqual(ov["dim_ms"], 120000)
+        self.care.apply_overrides(ov)
+        dim, off = self.care.effective_idle_ms()
+        self.assertEqual(dim, 120000)
+        self.assertEqual(off, 180000)
+        self.care.clear_overrides()
+
+    def test_shift_invert_phases(self):
+        self.care._SHIFT_MS = 1000
+        self.care._SHIFT_INVERT = True
+        self.care.care.session_start = 0
+        with mock.patch.object(self.care, "_ticks", return_value=500):
+            self.assertEqual(self.care.care.pixel_shift(), 0)
+        with mock.patch.object(self.care, "_ticks", return_value=1500):
+            self.assertEqual(self.care.care.pixel_shift(), 1)
+        with mock.patch.object(self.care, "_ticks", return_value=2500):
+            # inverted phase: bit flipped
+            self.assertEqual(self.care.care.pixel_shift(), 0)
+
     def test_styles_fg_only(self):
         import default_style
 
