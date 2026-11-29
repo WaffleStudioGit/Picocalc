@@ -10,7 +10,9 @@
 FROM ubuntu:24.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git cmake build-essential gcc-arm-none-eabi libnewlib-arm-none-eabi \
+    git cmake build-essential \
+    gcc-arm-none-eabi g++-arm-none-eabi \
+    libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib \
     python3 ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
