@@ -88,6 +88,8 @@ KEY_PREV_PLACE = const(0xFFE2)
 KEY_UNDO_PREV = const(0xFFE1)
 KEY_UNDO_NEXT = const(0xFFE0)
 KEY_UNDO_YANK = const(0xFFDF)
+KEY_RUN = const(0xFFDE)  # Ctrl-R / F5 — save + run buffer
+KEY_TIMEOUT = const(0xFFDD)  # idle poll (autosave)
 
 
 class Editor:
@@ -124,7 +126,8 @@ class Editor:
         "\x1b[Z": KEY_BACKTAB,
         "\x19": KEY_REDO,
         "\x08": KEY_REPLC,
-        "\x12": KEY_REPLC,
+        "\x12": KEY_RUN,
+        "\x1b[15~": KEY_RUN,
         "\x11": KEY_QUIT,
         "\x1b": KEY_QUIT,
         "\n": KEY_ENTER,
@@ -193,6 +196,7 @@ class Editor:
     place_list = []
     place_index = 0
     max_places = 20
+    soft_wrap = "n"  # flag; display still uses horiz scroll (lean)
     def __init__(self, tab_size, undo_limit, io_device):
         self.hl = Highlighter(syntax_style=syntax_style, max_tokens=300)
         self.top_line = self.cur_line = self.row = self.vcol = self.col = self.margin = 0
@@ -212,6 +216,13 @@ class Editor:
         self.wr = io_device.wr
         self.is_dir = False
         self.key_max = 0
+        self.find_nav = False  # after /, bare n/N jump matches (no insert)
+        try:
+            import care as _care
+
+            self._last_autosave = _care._ticks()
+        except Exception:
+            self._last_autosave = 0
         for _ in Editor.KEYMAP.keys():
             self.key_max = max(self.key_max, len(_))
 
@@ -265,14 +276,57 @@ class Editor:
             if flag:
                 self.message += "{} Bytes Memory available".format(gc.mem_free())
         self.changed = "" if self.hash == self.hash_buffer() else "*"
+    def _rd(self, timeout_ms=None):
+        if timeout_ms is not None and hasattr(self.io_device, "rd"):
+            try:
+                return self.io_device.rd(timeout_ms)
+            except TypeError:
+                return self.io_device.rd()
+        return self.io_device.rd()
+
+    def _maybe_autosave(self):
+        if self.is_dir or not self.fname:
+            return
+        if self.hash == self.hash_buffer():
+            return
+        try:
+            import care
+
+            if not care.care.autosave_due(self._last_autosave):
+                return
+        except Exception:
+            return
+        try:
+            if hasattr(self.io_device, "stopRefresh"):
+                self.io_device.stopRefresh()
+            self.put_file(self.fname)
+            if hasattr(self.io_device, "recoverRefresh"):
+                self.io_device.recoverRefresh()
+            self.hash = self.hash_buffer()
+            self.changed = ""
+            try:
+                import care
+
+                self._last_autosave = care._ticks()
+            except Exception:
+                pass
+            self.message = "autosaved"
+        except Exception as err:
+            self.message = "autosave fail"
+
     def get_input(
         self,
     ):
         while True:
-            in_buffer = self.io_device.rd()
+            in_buffer = self._rd(500)
+            if in_buffer is None:
+                return KEY_TIMEOUT, None
             if in_buffer[0] == "\x1b":
                 while True:
-                    in_buffer += self.io_device.rd()
+                    nxt = self._rd(200)
+                    if nxt is None:
+                        break
+                    in_buffer += nxt
                     c = in_buffer[-1]
                     if c == "~" or (c.isalpha() and len(in_buffer) > 2):
                         break
@@ -564,7 +618,7 @@ class Editor:
     def move_right(self, l):
         if not self.skip_down(l):
             self.col += 1
-    def find_in_file(self, pattern, col, end):
+    def find_in_file(self, pattern, col, end, backwards=False):
         Editor.find_pattern = pattern
         if Editor.case != "y":
             pattern = pattern.lower()
@@ -572,6 +626,37 @@ class Editor:
             rex = re_compile(pattern)
         except:
             self.message = "Invalid pattern: " + pattern
+            self.find_nav = False
+            return None
+        if backwards:
+            start = self.cur_line
+            for line in range(start, -1, -1):
+                raw = self.content[line]
+                cmp_l = raw.lower() if Editor.case != "y" else raw
+                segment = cmp_l[:col] if line == start else cmp_l
+                last_col = None
+                last_len = 0
+                s = segment
+                base = 0
+                while s:
+                    match = rex.search(s)
+                    if not match:
+                        break
+                    last_col = base + match.start()
+                    last_len = len(match.group(0))
+                    step = match.start() + (1 if last_len == 0 else last_len)
+                    if step <= 0:
+                        step = 1
+                    base += step
+                    s = segment[base:]
+                if last_col is not None:
+                    self.cur_line = line
+                    self.col = last_col
+                    self.find_nav = True
+                    self.message = "n/N next/prev"
+                    return last_len
+                col = 999999
+            self.message = Editor.find_pattern + " not found (again)"
             return None
         start = self.cur_line
         if col > len(self.content[start]) or (
@@ -589,6 +674,8 @@ class Editor:
                     self.col = col + len(l) - len(match.group(0))
                 else:
                     self.col = col + l.find(match.group(0))
+                self.find_nav = True
+                self.message = "n/N next/prev"
                 return len(match.group(0))
             col = 0
         else:
@@ -606,6 +693,8 @@ class Editor:
                 del self.undo[0]
             self.undo.append([lnum, span, text, key, self.col, chain])
             self.redo = []
+            # Brief undo-depth flash only (no sticky chrome).
+            self.message = "undo %d/%d" % (len(self.undo), self.undo_limit)
     def undo_redo(self, undo, redo):
         chain = True
         redo_start = len(redo)
@@ -802,7 +891,8 @@ class Editor:
         elif key == KEY_PGDN:
             self.cur_line += Editor.height
         elif key == KEY_FIND:
-            pat = self.line_edit("Find: ", Editor.find_pattern, "_")
+            # Slash-style prompt; replace stays on Ctrl-H (opt-in).
+            pat = self.line_edit("/", Editor.find_pattern, "_")
             if pat:
                 self.clear_mark()
                 self.find_in_file(pat, self.col + 1, self.total_lines)
@@ -826,12 +916,13 @@ class Editor:
         elif key == KEY_TOGGLE:
             pat = self.line_edit(
                 "Autoindent {}, Search Case {}"
-                ", Tabsize {}, Comment {}, Tabwrite {}: ".format(
+                ", Tabsize {}, Comment {}, Tabwrite {}, Wrap {}: ".format(
                     Editor.autoindent,
                     Editor.case,
                     self.tab_size,
                     Editor.comment_char,
                     self.write_tabs,
+                    Editor.soft_wrap,
                 ),
                 "",
             )
@@ -847,6 +938,9 @@ class Editor:
                     Editor.comment_char = res[3]
                 if res[4]:
                     self.write_tabs = "y" if res[4][0] == "y" else "n"
+                if len(res) > 5 and res[5]:
+                    Editor.soft_wrap = "y" if res[5][0] == "y" else "n"
+                    self.message = "wrap=" + Editor.soft_wrap
             except IndexError:
                 pass
         elif key == KEY_SCRLUP:
@@ -1123,6 +1217,14 @@ class Editor:
                 self.hash = self.hash_buffer()
                 self.changed = ""
                 self.is_dir = False
+                try:
+                    import care
+
+                    self._last_autosave = care._ticks()
+                except Exception:
+                    pass
+        elif key == KEY_RUN:
+            self._run_buffer()
         elif key == KEY_UNDO:
             self.undo_redo(self.undo, self.redo)
         elif key == KEY_REDO:
@@ -1152,6 +1254,10 @@ class Editor:
                     Editor.place_list.pop(0)
                 Editor.place_list.append(here)
                 Editor.place_index = len(Editor.place_list) - 1
+            self.message = "mark %d/%d" % (
+                Editor.place_index + 1,
+                len(Editor.place_list),
+            )
         elif key == KEY_NEXT_PLACE or key == KEY_PREV_PLACE:
             ni = len(Editor.place_list)
             if ni > 0:
@@ -1176,6 +1282,128 @@ class Editor:
             if len(self.undo) > 0:
                 Editor.yank_buffer = self.undo[self.undo_index][2]
         return key
+    def _run_buffer(self):
+        """Save (if named) then exec buffer; on error jump to traceback line."""
+        if self.is_dir:
+            self.message = "not a file"
+            return
+        fname = self.fname
+        if fname:
+            try:
+                if hasattr(self.io_device, "stopRefresh"):
+                    self.io_device.stopRefresh()
+                self.put_file(fname)
+                if hasattr(self.io_device, "recoverRefresh"):
+                    self.io_device.recoverRefresh()
+                self.hash = self.hash_buffer()
+                self.changed = ""
+            except Exception as err:
+                self.message = "save fail"
+                return
+        code = "\n".join(self.content)
+        ns = {"__name__": "__main__", "__file__": fname or "<buffer>", "argv": [fname or "<buffer>"]}
+        try:
+            import gpio_hw
+
+            ns["gpio_hw"] = gpio_hw
+            ns["Servo"] = gpio_hw.Servo
+            ns["GPIO"] = gpio_hw.GPIO
+            ns["Analog"] = gpio_hw.Analog
+            ns["i2c"] = gpio_hw.i2c
+            ns["uart"] = gpio_hw.uart
+        except ImportError:
+            pass
+        try:
+            import softbreak
+
+            ns["check_break"] = softbreak.check
+            ns["softbreak"] = softbreak
+        except ImportError:
+            softbreak = None
+        try:
+            import care
+
+            care.apply_overrides(care.parse_care_header(code))
+        except ImportError:
+            care = None
+        t0 = None
+        try:
+            import time
+
+            t0 = time.ticks_ms() if hasattr(time, "ticks_ms") else int(time.time() * 1000)
+        except Exception:
+            pass
+        try:
+            def _exec():
+                exec(compile(code, fname or "<buffer>", "exec"), ns, ns)
+
+            if softbreak:
+                softbreak.run_guarded(_exec)
+            else:
+                _exec()
+            try:
+                import errjump
+
+                errjump.clear()
+            except ImportError:
+                pass
+            ms = None
+            if t0 is not None:
+                try:
+                    import time
+
+                    t1 = (
+                        time.ticks_ms()
+                        if hasattr(time, "ticks_ms")
+                        else int(time.time() * 1000)
+                    )
+                    ms = (
+                        time.ticks_diff(t1, t0)
+                        if hasattr(time, "ticks_diff")
+                        else (t1 - t0)
+                    )
+                except Exception:
+                    pass
+            try:
+                import session
+
+                session.note_run(fname, ms)
+                if fname:
+                    session.recent_add(fname)
+            except ImportError:
+                pass
+            self.message = "ran ok" if ms is None else ("ok %dms" % ms)
+            self.redraw(False)
+        except KeyboardInterrupt:
+            self.message = "interrupted (Ctrl-C)"
+            self.redraw(False)
+        except Exception as exc:
+            try:
+                import errjump
+
+                text = errjump.record(exc, default_file=fname)
+                try:
+                    import crashlog
+
+                    crashlog.append(text)
+                except ImportError:
+                    pass
+                if errjump.LAST.get("line"):
+                    self.cur_line = max(0, int(errjump.LAST["line"]) - 1)
+                    self.row = Editor.height >> 1 if Editor.height else 10
+                    self.message = "err L%d" % errjump.LAST["line"]
+                else:
+                    self.message = "run error"
+            except ImportError:
+                self.message = "run error"
+            self.redraw(False)
+        finally:
+            if care:
+                try:
+                    care.clear_overrides()
+                except Exception:
+                    pass
+
     def edit_loop(self):
         if not self.content:
             self.content = [""]
@@ -1185,6 +1413,24 @@ class Editor:
         while True:
             self.display_window() 
             key, char = self.get_input()
+            if key == KEY_TIMEOUT:
+                self._maybe_autosave()
+                continue
+            # After /find: bare n / N jump without inserting (until another key).
+            if key == KEY_NONE and self.find_nav and char in ("n", "N"):
+                if Editor.find_pattern:
+                    if char == "n":
+                        self.find_in_file(
+                            Editor.find_pattern, self.col + 1, self.total_lines
+                        )
+                    else:
+                        self.find_in_file(
+                            Editor.find_pattern, self.col, 0, backwards=True
+                        )
+                    self.row = Editor.height >> 1
+                continue
+            if key == KEY_NONE and self.find_nav:
+                self.find_nav = False
             self.message = ""
             key = self.handle_edit_keys(key, char)           
             if key == KEY_QUIT:
@@ -1248,6 +1494,20 @@ class Editor:
                     for l in self.content:
                         self.content[i] = self.expandtabs(l.rstrip())
                         i += 1
+                    try:
+                        import session
+
+                        session.recent_add(fname)
+                    except ImportError:
+                        pass
+                    try:
+                        import care
+
+                        ov = care.parse_care_header("\n".join(self.content[:8]))
+                        if ov:
+                            self.message = "care hdr " + ",".join(ov.keys())
+                    except ImportError:
+                        pass
             except OSError:
                 self.message = "Error: file '" + fname + "' may not exist"
         self.hash = self.hash_buffer()
@@ -1280,7 +1540,7 @@ class Editor:
             return sb.getvalue()
         else:
             return s
-def pye_edit(content, tab_size=4, undo=50, io_device=None):
+def pye_edit(content, tab_size=4, undo=50, io_device=None, goto_line=None):
     if io_device is None:
         print("IO device not defined")
         return
@@ -1308,6 +1568,12 @@ def pye_edit(content, tab_size=4, undo=50, io_device=None):
     else:
         slot = [Editor(tab_size, undo, io_device)]
         slot[0].get_file(current_dir)
+    if goto_line is not None and slot:
+        try:
+            slot[0].cur_line = max(0, int(goto_line) - 1)
+            slot[0].row = 10
+        except Exception:
+            pass
     while True:
         try:
             index %= len(slot)
@@ -1325,8 +1591,16 @@ def pye_edit(content, tab_size=4, undo=50, io_device=None):
                     slot[index].get_file(f)
             elif key == KEY_NEXT:
                 index += 1
+                slot[index % len(slot)].message = "tab %d/%d" % (
+                    (index % len(slot)) + 1,
+                    len(slot),
+                )
             elif key == KEY_PREV:
                 index -= 1
+                slot[index % len(slot)].message = "tab %d/%d" % (
+                    (index % len(slot)) + 1,
+                    len(slot),
+                )
             elif key == KEY_FORCE_QUIT:
                 #slot[0].cursor(False)#hide cursor 
                 break

@@ -50,6 +50,7 @@ WORKDIR /micropython/ports/rp2
 CMD bash -c 'make BOARD=${BOARD} USER_C_MODULES=/uf2_c/micropython.cmake -j$(nproc) \
   && mkdir -p /out/fs/apps \
   && cp build-${BOARD}/firmware.uf2 /out/picocalc_uf2_${BOARD}.uf2 \
+  && cp build-${BOARD}/firmware.bin /out/picocalc_uf2_${BOARD}.bin \
   && cp /tmp/uf2_frozen/boot.py /tmp/uf2_frozen/main.py /out/fs/ \
   && cp /tmp/uf2_apps/*.py /out/fs/apps/ \
   && ls -la /out /out/fs /out/fs/apps'

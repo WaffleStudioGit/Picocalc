@@ -1,0 +1,17 @@
+{
+  "dim_ms": 30000,
+  "off_ms": 60000,
+  "dim_level": 4,
+  "chrome_after_ms": 60000,
+  "chrome_period_ms": 60000,
+  "chrome_hide_ms": 50000,
+  "shift_ms": 120000,
+  "autosave_ms": 300000,
+  "batt_low_mv": 3500,
+  "batt_low_dim_ms": 10000,
+  "batt_low_off_ms": 25000,
+  "theme_ms": 600000,
+  "saver_ms": 3000,
+  "shift_invert": true,
+  "enabled": true
+}

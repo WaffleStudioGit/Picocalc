@@ -22,10 +22,15 @@ Or BOOTSEL-flash `firmware/dist/picocalc_uf2_*.uf2`.
 ## On device
 
 ```
-edit /apps/hello_gpio.py
-from gpio_hw import Servo; Servo(21).write(90)
+browse / tree / fav / recent
+status                 # about + battery/RAM/SD/care + last_run ms
+edit / snip servo | i2cscan | uartmon | watch 21 | pinmap | care demo
+run app.py --pin 21    # argv + Ctrl-C soft-break
+jump / crashes / sleep
+# editor: Ctrl-S · Ctrl-R/F5 · Ctrl-F / n/N · Ctrl-H replace · Ctrl-W tabs
+from gpio_hw import Servo, i2c, uart
 ```
 
-Idle dims/off the backlight; status bar hides on long sessions. Header pins: **GP21 / GP28** (see `pins`).
+Burn-in (aggressive): dim ~30s, off ~60s, chrome hide, 1-col shift (+ invert), theme rotate, blank screensaver. Battery-low earlier dim. Tune `sdcard/uf2_care.json`. Compile: `/picocalc-uf2-build` or `./tools/build_uf2.sh`.
 
 Credits: [THIRD_PARTY.md](THIRD_PARTY.md).
