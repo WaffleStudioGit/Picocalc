@@ -22,6 +22,7 @@ REQUIRED = {
     "csvlog.py",
     "tone_hw.py",
     "uf2_test.py",
+    "uf2_autostart.py",
     "highlighter.py",
     "default_style.py",
     "pye.py",
