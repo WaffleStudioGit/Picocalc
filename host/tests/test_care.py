@@ -155,7 +155,10 @@ class CareTests(unittest.TestCase):
         with mock.patch.object(self.care, "_ticks", return_value=1500):
             self.assertEqual(self.care.care.pixel_shift(), 1)
         with mock.patch.object(self.care, "_ticks", return_value=2500):
-            # inverted phase: bit flipped
+            # step=2 → base 0, invert on → 1
+            self.assertEqual(self.care.care.pixel_shift(), 1)
+        with mock.patch.object(self.care, "_ticks", return_value=3500):
+            # step=3 → base 1, invert on → 0
             self.assertEqual(self.care.care.pixel_shift(), 0)
 
     def test_styles_fg_only(self):
